@@ -1,0 +1,16 @@
+# 0013 Redpanda client and queue semantics
+Status: Proposed (project owner to accept) · Date: 21/12/2026 · Decider: project owner
+## Context
+Business jobs and telemetry run on Redpanda (plan 9.1.1). Kafka-API brokers have no per-message ack, visibility timeout or DLQ, so the platform provides them (P1-04).
+## Decision
+- Client: `github.com/twmb/franz-go` (pure Go, no cgo, supports idempotent producer, consumer groups, transactions). Justification: the standard maintained pure-Go Kafka-API client; `sarama` and `confluent-kafka-go` (cgo) rejected.
+- Outbox relay: one relay at a time (lease in MySQL/Redis), reads `outbox_events` in id order, produces with `acks=all` and key = aggregate id (per-entity ordering), marks published after the broker ack. At-least-once; consumers must be idempotent.
+- Envelope (JSON, versioned in `contracts/events/`): `id` (UUIDv7), `type`, `version`, `aggregate_type`, `aggregate_id`, `occurred_at` (UTC), `trace_id`, `payload`. No personal data in payloads or headers.
+- Topics: `htm-medico.<env>.<domain>.<event>`. Retry and DLQ topics are private to each consumer group so one group's failure never re-delivers to another: `<topic>.<group>.retry.1m`, `.retry.10m`, `.dlq`. Consumer dedupes by event id in Redis (`SET NX` in-flight claim, then a 7-day done marker); handlers must still be idempotent because losing Redis state can allow a duplicate. A failed message is republished to the next tier with an attempt header and an `x-not-before` due time (the consumer holds the partition until due), then to the DLQ. Headers never carry error text. Replay reads the DLQ through a `<group>.replay` group and republishes after a fix.
+- Lease: MySQL `GET_LOCK` on a dedicated connection with a heartbeat (needs a direct MySQL connection, not a transaction-pooling proxy). Used by the outbox relay and the scheduler.
+- Scheduler: one scheduler role holds the lease and only enqueues the current slot; workers execute; jobs must be idempotent per slot (a leader change can enqueue a slot twice; slots missed during an outage are not replayed); missed-tick metric to be added with the first SLA timer.
+- Known gaps: `outbox_events` has no `trace_id` column, so the relay generates a trace id per event (add a column in a later migration to carry the request trace); production topic provisioning for retry/DLQ topics needs an infra decision (`Admin.EnsureTopics` exists).
+## Consequences
+Ordering is per aggregate only, and best-effort during a relay lease overlap (a stale relay can hold locks for up to one heartbeat of about 5 s after losing the lease; `SKIP LOCKED` lets the new relay publish later events of that aggregate first, and a batch rule can re-send an event that already reached the broker). Consumers must tolerate duplicates and brief reordering of one aggregate's events (carry a version or `occurred_at` and ignore stale ones). Retry-tier waits are isolated from primary-topic consumption (separate loops), so one failing event delays only its own tier. A DLQ depth alert exists (observability rules). Replay is a deliberate operator action. franz-go adds a dependency covered by govulncheck and the licence check.
+## Alternatives considered
+SQS or Kinesis (owner chose Redpanda for both telemetry and jobs); Redis streams (not durable enough for business events).

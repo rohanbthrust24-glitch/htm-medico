@@ -1,0 +1,3 @@
+# Review checklist
+Correctness vs spec · module boundaries · every route has permission and negative tests · injection/SSRF/XSS · secrets and PII in logs/URLs/fixtures · encryption of personal fields · transaction scope and concurrency · migration safety and indexes · idempotency · error handling and codes · accessibility · UI matches the reference design (layout, fonts, colours from tokens only; screenshot compared; see `docs/standards/ui-design.md`) · test quality (no weakened tests) · docs and PROGRESS updated.
+AI agent code (`internal/agent`, intake, prompts, knowledge): also check against `.claude/rules/agent-security.md` and `docs/standards/ai-agent-security.md`.
